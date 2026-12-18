@@ -1,0 +1,12 @@
+package com.pocketvr.stream;
+import android.os.*; import android.webkit.*; import android.widget.*; import android.view.*; import android.net.Uri;
+import com.journeyapps.barcodescanner.ScanContract; import com.journeyapps.barcodescanner.ScanOptions;
+import androidx.activity.ComponentActivity; import androidx.activity.result.ActivityResultLauncher;
+public class MainActivity extends ComponentActivity {
+ WebView web; EditText address;
+ final ActivityResultLauncher<ScanOptions> scanner=registerForActivityResult(new ScanContract(), result->{if(result.getContents()!=null) connect(result.getContents());});
+ @Override public void onCreate(Bundle b){super.onCreate(b);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); home();}
+ void home(){if(web!=null){web.destroy();web=null;} LinearLayout l=new LinearLayout(this);l.setOrientation(1);l.setPadding(32,16,32,16); TextView title=new TextView(this);title.setText("Pocket VR Stream");title.setTextSize(26);l.addView(title);Button scan=new Button(this);scan.setText("Сканировать QR-код");l.addView(scan);scan.setOnClickListener(v->scanner.launch(new ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setOrientationLocked(false).setPrompt("QR-код на ПК")));address=new EditText(this);address.setSingleLine(true);address.setHint("http://192.168.1.10:8765/");address.setText(getPreferences(0).getString("url",""));l.addView(address);Button go=new Button(this);go.setText("Подключиться");l.addView(go);go.setOnClickListener(v->connect(address.getText().toString()));setContentView(l);}
+ void connect(String raw){Uri u=Uri.parse(raw.trim());if(!"http".equals(u.getScheme())||u.getHost()==null){Toast.makeText(this,"Нужна HTTP-ссылка Pocket VR",Toast.LENGTH_LONG).show();return;}getPreferences(0).edit().putString("url",u.toString()).apply();web=new WebView(this);web.getSettings().setJavaScriptEnabled(true);web.getSettings().setDomStorageEnabled(true);web.getSettings().setMediaPlaybackRequiresUserGesture(false);web.setWebViewClient(new WebViewClient(){@Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r){Uri n=r.getUrl();return !u.getHost().equals(n.getHost())||n.getPort()!=u.getPort()||!"http".equals(n.getScheme());}});setContentView(web);getWindow().getDecorView().setSystemUiVisibility(5894);web.loadUrl(u.toString());}
+ @Override public void onBackPressed(){if(web!=null){getWindow().getDecorView().setSystemUiVisibility(0);home();}else super.onBackPressed();}
+}
