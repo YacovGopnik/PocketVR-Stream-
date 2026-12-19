@@ -102,7 +102,9 @@ internal sealed class Sound : IDisposable {
     WasapiLoopbackCapture source;
     readonly Queue<byte[]> queue=new Queue<byte[]>();
     public volatile bool Fault;
-    public Sound(){
+    const int QueueLimit=4;
+    public Sound(bool simulated=false){
+        if(simulated)return;
         try {
             source=new WasapiLoopbackCapture();
             var format=source.WaveFormat;
@@ -110,20 +112,35 @@ internal sealed class Sound : IDisposable {
             if((bits!=32 && bits!=16) || rate<8000 || rate>192000 || channels<1) throw new NotSupportedException();
             bool fp=format.Encoding==WaveFormatEncoding.IeeeFloat ||
                 (format is WaveFormatExtensible ext && ext.SubFormat==new Guid("00000003-0000-0010-8000-00aa00389b71"));
-            source.DataAvailable+=(s,e)=>{
-                var data=ConvertAudio(e.Buffer,e.BytesRecorded,bits,channels,rate,fp);
-                lock(queue){ if(queue.Count>=4)queue.Dequeue();queue.Enqueue(data); }
-            };
+            source.DataAvailable+=(s,e)=>Submit(e.Buffer,e.BytesRecorded,bits,channels,rate,fp);
             source.RecordingStopped+=(s,e)=>{ if(e.Exception!=null) Fault=true; };
             source.StartRecording();
         } catch { Fault=true; }
     }
-    internal static byte[] ConvertAudio(byte[] src,int len,int bits,int channels,int rate,bool fp) {
-        int step=bits/8, n=len/(channels*step);
+    // WASAPI can signal DataAvailable with no complete sample. The four-byte
+    // sample rate alone is not an audio packet in the original PVR1 receiver.
+    internal void Submit(byte[] src,int len,int bits,int channels,int rate,bool fp) {
+        if(src==null || len<=0 || len>src.Length || (bits!=16 && bits!=32) ||
+           channels<1 || channels>256 || rate<8000 || rate>192000)return;
+        int stride=channels*(bits/8);
+        if(len%stride!=0)return;
+        int total=len/stride, chunk=rate/20; // at most 50 ms, even after a stalled capture
+        int first=Math.Max(0,total-QueueLimit*chunk);
+        for(int i=first;i<total;i+=chunk){
+            int count=Math.Min(chunk,total-i);
+            var data=ConvertAudio(src,i*stride,count,bits,channels,rate,fp);
+            lock(queue){
+                if(queue.Count>=QueueLimit)queue.Dequeue();
+                queue.Enqueue(data);
+            }
+        }
+    }
+    static byte[] ConvertAudio(byte[] src,int offset,int n,int bits,int channels,int rate,bool fp) {
+        int step=bits/8;
         var data=new byte[4+n*4];
         Host.Int32(data,0,rate);
         for(int i=0;i<n;i++) for(int c=0;c<2;c++) {
-            int k=(i*channels+Math.Min(channels-1,c))*step;
+            int k=offset+(i*channels+Math.Min(channels-1,c))*step;
             int value=bits==16 ? BitConverter.ToInt16(src,k) : fp ? (int)(Math.Max(-1f,Math.Min(1f,BitConverter.ToSingle(src,k)))*32767f) : BitConverter.ToInt32(src,k)>>16;
             data[4+4*i+c*2]=(byte)value; data[5+4*i+c*2]=(byte)(value>>8);
         }
@@ -190,6 +207,8 @@ internal sealed class Host : IDisposable {
         dest[i]=(byte)(value>>24); dest[i+1]=(byte)(value>>16); dest[i+2]=(byte)(value>>8);dest[i+3]=(byte)value;
     }
     static void Packet(Stream s,char type,byte[] buf,int count){
+        if(type=='A' && (count<8 || count>524288 || count%4!=0 || count>buf.Length))return;
+        if(type=='J' && (count<4 || count>4194304 || count>buf.Length))throw new InvalidDataException("Некорректный кадр");
         var hdr=new byte[5]; hdr[0]=(byte)type;Int32(hdr,1,count);
         s.Write(hdr,0,hdr.Length);s.Write(buf,0,count);
     }
@@ -218,14 +237,15 @@ internal sealed class Host : IDisposable {
                     catch{}finally{Interlocked.Exchange(ref dead,1);}
                 });
                 using(var cap=new Capture(bounds,height,quality,pattern))
-                using(var sound=audio ? new Sound() : null) {
+                using(var sound=audio ? new Sound(pattern) : null) {
                     var clock=Stopwatch.StartNew();
-                    long since=0,bytes=0;double next=0;int last=0;
+                    long since=0,bytes=0,lastSound=-3000;double next=0;int last=0;
                     while(!closed && Volatile.Read(ref dead)==0) {
-                        if(sound!=null) {
+                        if(sound!=null && sent>0) {
                             for(int i=0;i<5;i++){
                                 var a=sound.Pop();if(a==null)break;
                                 Packet(tls,'A',a,a.Length);
+                                lastSound=clock.ElapsedMilliseconds;
                             }
                         }
                         double now=clock.Elapsed.TotalMilliseconds;
@@ -233,13 +253,18 @@ internal sealed class Host : IDisposable {
                         next=now+1000.0/fps;
                         cap.Grab(sent);
                         int len=(int)cap.Jpeg.Length;
-                        if(len<1 || len>4*1024*1024)throw new InvalidDataException("Слишком большой кадр");
                         Packet(tls,'J',cap.Jpeg.GetBuffer(),len);
                         sent++;bytes+=len;
+                        if(pattern && sound!=null){
+                            // Self-test uses the real queue and packet writer, not the sound card.
+                            int size=new[]{2880*8,0,960*8,7}[sent%4];
+                            sound.Submit(new byte[size],size,32,2,48000,true);
+                        }
                         long elapsed=clock.ElapsedMilliseconds-since;
                         if(elapsed>=1000) {
                             int count=Volatile.Read(ref acked);
-                            string soundInfo=sound!=null && sound.Fault ? "   •   звук недоступен" : "";
+                            string soundInfo=sound==null ? "   •   без звука" : sound.Fault ? "   •   звук недоступен" :
+                                clock.ElapsedMilliseconds-lastSound>2000 ? "   •   нет аудиоданных" : "   •   звук передаётся";
                             report("live",string.Format("{0} × {1}    •    {2:0} FPS    •    {3:0.0} Мбит/с{4}",cap.Width,cap.Height,(count-last)*1000.0/elapsed,bytes*0.008/elapsed,soundInfo));
                             last=count;bytes=0;since=clock.ElapsedMilliseconds;
                         }

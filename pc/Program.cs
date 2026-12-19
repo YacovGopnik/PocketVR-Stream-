@@ -33,7 +33,7 @@ internal static class Program {
         var address=Dns.GetHostAddresses(Dns.GetHostName()).First(ip=>ip.AddressFamily==AddressFamily.InterNetwork &&
             (ip.GetAddressBytes()[0]==10 || ip.GetAddressBytes()[0]==192 || ip.GetAddressBytes()[0]==172));
         using(var pair=new Pair())
-        using(var host=new Host(pair,address,8765,new Rectangle(0,0,1280,720),540,30,70,false,(x,y)=>{},true)){
+        using(var host=new Host(pair,address,8765,new Rectangle(0,0,1280,720),540,30,70,true,(x,y)=>{},true)){
             var start=new System.Diagnostics.ProcessStartInfo("java","-cp test-classes com.pocketvr.stream.PairTest "+pair.Link(address+":8765")){
                 UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true
             };
@@ -46,9 +46,25 @@ internal static class Program {
     }
     static void Check(bool success,string error){if(!success)throw new Exception(error);}
     static void Test(string log){
-        File.WriteAllText(log,"Pocket VR 1.0\r\n");
-        var pcm=Sound.ConvertAudio(BitConverter.GetBytes(0.5f),4,32,1,48000,true);
-        Check(pcm.Length==8 && pcm[4]==255 && pcm[5]==63 && pcm[6]==255 && pcm[7]==63,"PCM");
+        File.WriteAllText(log,"Pocket VR 1.0.1\r\n");
+        using(var audio=new Sound(true)){
+            for(int i=0;i<100;i++)audio.Submit(new byte[64],0,32,2,48000,true);
+            audio.Submit(new byte[7],7,32,2,48000,true);
+            audio.Submit(new byte[15],15,32,2,48000,true);
+            Check(audio.Pop()==null,"Empty or partial audio must not reach the wire");
+            audio.Submit(BitConverter.GetBytes(0.5f),4,32,1,48000,true);
+            var pcm=audio.Pop();
+            Check(pcm.Length==8 && pcm[4]==255 && pcm[5]==63 && pcm[6]==255 && pcm[7]==63,"PCM");
+            var split=new byte[(2205+1)*4];
+            split[2205*4]=23;
+            audio.Submit(split,split.Length,16,2,44100,false);
+            Check(audio.Pop().Length==8824 && audio.Pop()[4]==23 && audio.Pop()==null,"PCM split and offset");
+            var large=new byte[1048576];
+            audio.Submit(large,large.Length,32,2,192000,true);
+            for(int i=0;i<4;i++)Check(audio.Pop().Length==38404,"Bounded PCM chunk");
+            Check(audio.Pop()==null,"Bounded queue");
+            File.AppendAllText(log,"Empty (x100), partial, mono float, stereo PCM, split, 1 MiB burst OK\r\n");
+        }
         using(var form=new Desktop()){
             form.CreateControl();
             form.Show(); Application.DoEvents();
@@ -126,13 +142,13 @@ internal class Desktop : Form {
     }
     public Desktop(){
         SuspendLayout();
-        Font=F(16);Text="Pocket VR Stream  •  1.0";
+        Font=F(16);Text="Pocket VR Stream  •  1.0.1";
         StartPosition=FormStartPosition.CenterScreen;
         AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
         ClientSize=new Size(850,614);
         BackColor=Bg;MaximizeBox=false;FormBorderStyle=FormBorderStyle.FixedSingle;
         TextAt(this,"Pocket VR",26,13,170,54,30,White,true);
-        TextAt(this,"STREAM   /   1.0",203,21,172,40,14,Accent,true);
+        TextAt(this,"STREAM   /   1.0.1",203,21,172,40,14,Accent,true);
         tag=TextAt(this,"",484,18,337,42,16,Accent,true);tag.TextAlign=ContentAlignment.MiddleRight;
         var left=new Panel{Bounds=new Rectangle(28,78,412,426),BackColor=Card};
         var right=new Panel{Bounds=new Rectangle(458,78,364,426),BackColor=Card};
