@@ -25,7 +25,7 @@ public final class MainActivity extends ComponentActivity implements Playback.Li
     final int[] p=DEFAULTS.clone();
     final TextView[] tabs=new TextView[4];
     final Handler handler=new Handler(Looper.getMainLooper());
-    final Runnable hide=()->{ if(panel!=null)panel.setVisibility(View.GONE); };
+    final Runnable hide=()->{ if(this.panel!=null)this.panel.setVisibility(View.GONE); };
     SharedPreferences settings;
     EditText address,pin;
     Screen screen;
