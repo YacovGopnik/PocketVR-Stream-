@@ -1,21 +1,66 @@
-name: Build Android APK
+name: Pocket VR • Windows and Android
 on:
   push:
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
-  build:
+  phone:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - run: gradle assembleDebug
+      - run: gradle :app:testDebugUnitTest :app:assembleDebug
+      - name: Check APK and prepare download
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/debug/app-debug.apk out/PocketVR-Android.apk
+          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner" verify --verbose out/PocketVR-Android.apk
+          sha256sum out/*
       - uses: actions/upload-artifact@v4
         with:
-          name: PocketVR-APK
-          path: app/build/outputs/apk/debug/*.apk
+          name: PocketVR-Android
+          path: out/
+          if-no-files-found: error
+  desktop:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build Windows desktop
+        run: dotnet build pc/PocketVR.csproj -c Release -o out
+      - name: Test capture, QR and stream
+        run: |
+          $p = Start-Process -FilePath "$pwd\out\PocketVR.exe" -ArgumentList '--selftest' -PassThru -Wait
+          Get-Content out/selftest.txt
+          if ($p.ExitCode -ne 0) { throw 'Windows self-test failed' }
+          Get-FileHash out/PocketVR.exe
+          Copy-Item pc/NOTICE.txt out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketVR-Windows
+          path: |
+            out/*.exe
+            out/*.config
+            out/*.dll
+            out/NOTICE.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-check
+          retention-days: 1
+          path: |
+            out/selftest.txt
+            out/desktop.png
