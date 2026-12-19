@@ -51,19 +51,30 @@ internal sealed class Pair : IDisposable {
 
 internal sealed class Capture : IDisposable {
     readonly Rectangle source;
-    readonly Bitmap screen,scaled;
-    readonly Graphics target,resize;
+    Bitmap screen,scaled;
+    SmallDesktop small;
+    public bool Direct {get{return small!=null;}}
+    Graphics target,resize;
     readonly ImageCodecInfo encoder=ImageCodecInfo.GetImageEncoders().First(e=>e.FormatID==ImageFormat.Jpeg.Guid);
     readonly EncoderParameters config=new EncoderParameters(1);
     public readonly MemoryStream Jpeg=new MemoryStream(384*1024);
     public readonly int Width,Height;
     readonly bool test;
-    public Capture(Rectangle area, int height, int quality, bool pattern) {
+    public Capture(Rectangle area, int height, int quality, bool pattern, bool direct=false) {
         test=pattern;
         source=area;
         double scale=Math.Min(1,Math.Min((double)height/area.Height, (height*16.0/9)/area.Width));
         Width=Math.Max(2,(int)(area.Width*scale)&~1);
         Height=Math.Max(2,(int)(area.Height*scale)&~1);
+        config.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,(long)quality);
+        if(direct && !pattern) {
+            try { small=new SmallDesktop(area,Width,Height); }
+            catch { small=null; }
+        }
+        if(small==null)InitClassic();
+    }
+    void InitClassic(){
+        var area=source;
         screen=new Bitmap(area.Width,area.Height,PixelFormat.Format32bppRgb);
         target=Graphics.FromImage(screen);
         if(Width!=area.Width || Height!=area.Height) {
@@ -73,9 +84,17 @@ internal sealed class Capture : IDisposable {
             resize.InterpolationMode=InterpolationMode.Bilinear;
             resize.PixelOffsetMode=PixelOffsetMode.Half;
         }
-        config.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,(long)quality);
     }
     public void Grab(int num) {
+        Jpeg.Position=0; Jpeg.SetLength(0);
+        if(small!=null) {
+            if(small.Read()){
+                small.Frame.Save(Jpeg,encoder,config);
+                return;
+            }
+            small.Dispose();small=null;
+            InitClassic();
+        }
         if (test) {
             target.Clear(Color.FromArgb(13,25,42));
             target.FillRectangle(Brushes.MediumTurquoise, (num*9)%screen.Width,0,20,screen.Height);
@@ -90,11 +109,10 @@ internal sealed class Capture : IDisposable {
             }
         }
         if(resize!=null) resize.DrawImage(screen,new Rectangle(0,0,Width,Height),0,0,screen.Width,screen.Height,GraphicsUnit.Pixel);
-        Jpeg.Position=0; Jpeg.SetLength(0);
         (scaled??screen).Save(Jpeg,encoder,config);
     }
     public void Dispose() {
-        config.Dispose(); target.Dispose(); resize?.Dispose(); scaled?.Dispose(); screen.Dispose(); Jpeg.Dispose();
+        config.Dispose(); small?.Dispose(); target?.Dispose(); resize?.Dispose(); scaled?.Dispose(); screen?.Dispose(); Jpeg.Dispose();
     }
 }
 
@@ -146,7 +164,12 @@ internal sealed class Sound : IDisposable {
         }
         return data;
     }
-    public byte[] Pop(){ lock(queue) return queue.Count==0 ? null : queue.Dequeue(); }
+    public byte[] Pop(bool fresh=false){
+        lock(queue){
+            if(fresh)while(queue.Count>2)queue.Dequeue();
+            return queue.Count==0 ? null : queue.Dequeue();
+        }
+    }
     public void Dispose(){ try{source?.StopRecording();}catch{} try{source?.Dispose();}catch{} }
 }
 
@@ -155,6 +178,8 @@ internal sealed class Host : IDisposable {
     readonly Rectangle bounds;
     readonly int fps,height,quality;
     readonly bool audio,pattern;
+    readonly StreamMode mode;
+    readonly Action<double,int> observed;
     readonly Action<string,string> report;
     readonly TcpListener listener;
     readonly object gate=new object();
@@ -165,7 +190,8 @@ internal sealed class Host : IDisposable {
     DateTime limit;
     public int Port {get{return ((IPEndPoint)listener.LocalEndpoint).Port;}}
     public Host(Pair pair,IPAddress ip,int port,Rectangle area,int height,int fps,int quality,
-            bool audio,Action<string,string> report,bool pattern=false){
+            bool audio,Action<string,string> report,bool pattern=false,StreamMode mode=StreamMode.Classic,Action<double,int> observed=null){
+        this.mode=mode; this.observed=observed;
         this.pair=pair; bounds=area; this.fps=fps; this.height=height;this.quality=quality;
         this.audio=audio; this.report=report; this.pattern=pattern;
         listener=new TcpListener(ip,port);
@@ -206,11 +232,13 @@ internal sealed class Host : IDisposable {
     internal static void Int32(byte[] dest,int i,int value){
         dest[i]=(byte)(value>>24); dest[i+1]=(byte)(value>>16); dest[i+2]=(byte)(value>>8);dest[i+3]=(byte)value;
     }
-    static void Packet(Stream s,char type,byte[] buf,int count){
+    static void Packet(Stream s,char type,byte[] buf,int count,ref byte[] pack){
         if(type=='A' && (count<8 || count>524288 || count%4!=0 || count>buf.Length))return;
         if(type=='J' && (count<4 || count>4194304 || count>buf.Length))throw new InvalidDataException("Некорректный кадр");
-        var hdr=new byte[5]; hdr[0]=(byte)type;Int32(hdr,1,count);
-        s.Write(hdr,0,hdr.Length);s.Write(buf,0,count);
+        if(pack.Length<count+5)pack=new byte[count+5+16384];
+        pack[0]=(byte)type;Int32(pack,1,count);
+        Buffer.BlockCopy(buf,0,pack,5,count);
+        s.Write(pack,0,count+5);
     }
     void Service(TcpClient c){
         bool active=false;
@@ -230,45 +258,17 @@ internal sealed class Host : IDisposable {
                 }
                 Reply(tls,"OK");
                 report("live","Телефон подключён. Отправляю экран…");
-                int sent=0,acked=0,dead=0;
+                bool game=mode!=StreamMode.Classic;
+                var pacer=new FramePacer(game,observed);
                 c.ReceiveTimeout=8500;
                 Run(()=>{
-                    try{while(!closed && tls.ReadByte()==1) Interlocked.Increment(ref acked);}
-                    catch{}finally{Interlocked.Exchange(ref dead,1);}
+                    try{while(!closed && tls.ReadByte()==1 && pacer.Confirm()){}}
+                    catch(Exception ex){Debug.WriteLine(ex.Message);}
+                    finally{pacer.End();}
                 });
-                using(var cap=new Capture(bounds,height,quality,pattern))
+                using(var timing=new TimerPeriod(game))
                 using(var sound=audio ? new Sound(pattern) : null) {
-                    var clock=Stopwatch.StartNew();
-                    long since=0,bytes=0,lastSound=-3000;double next=0;int last=0;
-                    while(!closed && Volatile.Read(ref dead)==0) {
-                        if(sound!=null && sent>0) {
-                            for(int i=0;i<5;i++){
-                                var a=sound.Pop();if(a==null)break;
-                                Packet(tls,'A',a,a.Length);
-                                lastSound=clock.ElapsedMilliseconds;
-                            }
-                        }
-                        double now=clock.Elapsed.TotalMilliseconds;
-                        if(sent-Volatile.Read(ref acked)>=2 || now<next){Thread.Sleep(2);continue;}
-                        next=now+1000.0/fps;
-                        cap.Grab(sent);
-                        int len=(int)cap.Jpeg.Length;
-                        Packet(tls,'J',cap.Jpeg.GetBuffer(),len);
-                        sent++;bytes+=len;
-                        if(pattern && sound!=null){
-                            // Self-test uses the real queue and packet writer, not the sound card.
-                            int size=new[]{2880*8,0,960*8,7}[sent%4];
-                            sound.Submit(new byte[size],size,32,2,48000,true);
-                        }
-                        long elapsed=clock.ElapsedMilliseconds-since;
-                        if(elapsed>=1000) {
-                            int count=Volatile.Read(ref acked);
-                            string soundInfo=sound==null ? "   •   без звука" : sound.Fault ? "   •   звук недоступен" :
-                                clock.ElapsedMilliseconds-lastSound>2000 ? "   •   нет аудиоданных" : "   •   звук передаётся";
-                            report("live",string.Format("{0} × {1}    •    {2:0} FPS    •    {3:0.0} Мбит/с{4}",cap.Width,cap.Height,(count-last)*1000.0/elapsed,bytes*0.008/elapsed,soundInfo));
-                            last=count;bytes=0;since=clock.ElapsedMilliseconds;
-                        }
-                    }
+                    StreamFrames(tls,pacer,sound,game);
                 }
             }
         } catch(IOException){} catch(SocketException){} catch(ObjectDisposedException){} catch(AuthenticationException){}
@@ -280,6 +280,55 @@ internal sealed class Host : IDisposable {
                 if(current==c){current=null;if(!closed)report("wait",why);}
             }
         }
+    }
+    void StreamFrames(SslStream tls,FramePacer pacer,Sound sound,bool game){
+        int sent=0,last=0;
+        var auto=mode==StreamMode.Game?new AutoScale():null;
+        double since=FramePacer.Now,next=since,lastSound=since-3000,interval=1000.0/fps;
+        long bytes=0;
+        byte[] pack=new byte[192*1024];
+        Capture cap=null;
+        Func<bool> stopping=()=>closed;
+        try{
+            while(pacer.Wait(next,stopping)){
+                pacer.Stats(out int count,out double response,out double cpu,out double recent);
+                if(auto!=null && auto.Update(count,recent,FramePacer.Now)){
+                    cap?.Dispose();cap=null;
+                }
+                if(cap==null) cap=new Capture(bounds,auto?.Height??height,auto?.JpegQuality??quality,pattern,game);
+                double start=FramePacer.Now;
+                // Draw a fresh sample only once the old frame has been handled.
+                // Keep sub-millisecond cadence error but never catch up a backlog.
+                next=Math.Max(start-1,next)+interval;
+                cap.Grab(sent);
+                if(closed)return;
+                int len=(int)cap.Jpeg.Length;
+                pacer.Register(start,FramePacer.Now);
+                Packet(tls,'J',cap.Jpeg.GetBuffer(),len,ref pack);
+                sent++;bytes+=len;
+                if(pattern && sound!=null){
+                    int size=new[]{2880*8,0,960*8,7}[sent%4];
+                    sound.Submit(new byte[size],size,32,2,48000,true);
+                }
+                // Place fresh sound immediately behind each video frame. If a
+                // link stalls, no more bytes are queued until it recovers.
+                if(sound!=null){
+                    for(int i=0;i<(game?2:4);i++){
+                        var a=sound.Pop(game);if(a==null)break;
+                        Packet(tls,'A',a,a.Length,ref pack);
+                        bytes+=a.Length;lastSound=FramePacer.Now;
+                    }
+                }
+                double elapsed=FramePacer.Now-since;
+                if(elapsed>=1000 && count>last){
+                    string soundInfo=sound==null?"без звука":sound.Fault?"сбой звука":
+                        FramePacer.Now-lastSound>2000?"нет аудиоданных":"со звуком";
+                    report("live",string.Format("{0}×{1}   •   {2:0} FPS   •   {3:0.0} Мбит/с   •   ПК {4:0} мс   •   Ответ {5:0} мс   •   {6}",
+                        cap.Width,cap.Height,(count-last)*1000.0/elapsed,bytes*0.008/elapsed,cpu,response,soundInfo));
+                    last=count;bytes=0;since=FramePacer.Now;
+                }
+            }
+        }finally{cap?.Dispose();}
     }
     public void Dispose(){
         closed=true;listener.Stop();

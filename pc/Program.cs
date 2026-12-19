@@ -29,24 +29,27 @@ internal static class Program {
         try{ Application.Run(new Desktop()); return 0; }
         catch(Exception e){MessageBox.Show(e.Message,"Pocket VR",MessageBoxButtons.OK,MessageBoxIcon.Error);return 1;}
     }
-    static void TestJava(string log) {
+    static void TestJava(string log){
+        foreach(var mode in new[]{StreamMode.Classic,StreamMode.Game,StreamMode.Lite})TestJava(log,mode);
+    }
+    static void TestJava(string log,StreamMode mode) {
         var address=Dns.GetHostAddresses(Dns.GetHostName()).First(ip=>ip.AddressFamily==AddressFamily.InterNetwork &&
             (ip.GetAddressBytes()[0]==10 || ip.GetAddressBytes()[0]==192 || ip.GetAddressBytes()[0]==172));
         using(var pair=new Pair())
-        using(var host=new Host(pair,address,8765,new Rectangle(0,0,1280,720),540,30,70,true,(x,y)=>{},true)){
+        using(var host=new Host(pair,address,8765,new Rectangle(0,0,1280,720),mode==StreamMode.Lite?432:540,mode==StreamMode.Classic?30:60,55,true,(x,y)=>{},true,mode)){
             var start=new System.Diagnostics.ProcessStartInfo("java","-cp test-classes com.pocketvr.stream.PairTest "+pair.Link(address+":8765")){
                 UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true
             };
             using(var j=System.Diagnostics.Process.Start(start)){
                 if(!j.WaitForExit(30000)){j.Kill();throw new TimeoutException("Java integration");}
-                File.AppendAllText(log,j.StandardOutput.ReadToEnd()+j.StandardError.ReadToEnd());
+                File.AppendAllText(log,mode+" "+j.StandardOutput.ReadToEnd()+j.StandardError.ReadToEnd());
                 Check(j.ExitCode==0,"Java integration");
             }
         }
     }
     static void Check(bool success,string error){if(!success)throw new Exception(error);}
     static void Test(string log){
-        File.WriteAllText(log,"Pocket VR 1.0.1\r\n");
+        File.WriteAllText(log,"Pocket VR 1.1.0\r\n");
         using(var audio=new Sound(true)){
             for(int i=0;i<100;i++)audio.Submit(new byte[64],0,32,2,48000,true);
             audio.Submit(new byte[7],7,32,2,48000,true);
@@ -72,12 +75,14 @@ internal static class Program {
                 form.DrawToBitmap(paint,new Rectangle(0,0,form.Width,form.Height));
                 paint.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"desktop.png"),System.Drawing.Imaging.ImageFormat.Png);
             }
+            LatencyTests.CaptureTiming(log);
             using(var cap=new Capture(Screen.PrimaryScreen.Bounds,720,70,false)){
                 cap.Grab(0);
                 Check(cap.Jpeg.Length>100,"Screen JPEG");
                 File.AppendAllText(log,"Desktop capture OK "+cap.Width+"x"+cap.Height+"\r\n");
             }
         }
+        LatencyTests.Run(log);
         using(var pair=new Pair())
         using(var host=new Host(pair,IPAddress.Loopback,0,new Rectangle(0,0,1280,720),540,30,70,false,(x,y)=>{},true)){
             using(var bmp=pair.QR("127.0.0.1:"+host.Port))Check(bmp.Width>200,"QR");
@@ -142,13 +147,13 @@ internal class Desktop : Form {
     }
     public Desktop(){
         SuspendLayout();
-        Font=F(16);Text="Pocket VR Stream  •  1.0.1";
+        Font=F(16);Text="Pocket VR Stream  •  1.1.0";
         StartPosition=FormStartPosition.CenterScreen;
         AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
         ClientSize=new Size(850,614);
         BackColor=Bg;MaximizeBox=false;FormBorderStyle=FormBorderStyle.FixedSingle;
         TextAt(this,"Pocket VR",26,13,170,54,30,White,true);
-        TextAt(this,"STREAM   /   1.0.1",203,21,172,40,14,Accent,true);
+        TextAt(this,"STREAM   /   1.1.0",203,21,172,40,14,Accent,true);
         tag=TextAt(this,"",484,18,337,42,16,Accent,true);tag.TextAlign=ContentAlignment.MiddleRight;
         var left=new Panel{Bounds=new Rectangle(28,78,412,426),BackColor=Card};
         var right=new Panel{Bounds=new Rectangle(458,78,364,426),BackColor=Card};
@@ -159,10 +164,14 @@ internal class Desktop : Form {
         net=ListAt(left,48);
         TextAt(left,"Что показать в шлеме",24,92,364,26,15,Muted);
         monitor=ListAt(left,126);
-        TextAt(left,"Качество и предел частоты кадров",24,171,364,26,15,Muted);
+        TextAt(left,"Режим трансляции",24,171,364,26,15,Muted);
         mode=ListAt(left,205);
-        mode.Items.AddRange(new object[]{"540p   /   24 FPS    •    слабая сеть","720p   /   30 FPS    •    стандарт","720p   /   60 FPS    •    движение","1080p   /   30 FPS    •    детали","1080p   /   60 FPS    •    быстрая сеть"});
-        mode.SelectedIndex=1;
+        mode.Items.AddRange(new object[]{
+            "Игры  •  Авто 360–720p  /  до 60 FPS",
+            "Игры  •  Лёгкий 432p  /  до 60 FPS",
+            "540p   /   24 FPS    •    слабая сеть","720p   /   30 FPS    •    стандарт",
+            "720p   /   60 FPS    •    движение","1080p   /   30 FPS    •    детали","1080p   /   60 FPS    •    быстрая сеть"});
+        mode.SelectedIndex=0;
         audio=new CheckBox{Bounds=new Rectangle(24,260,364,32),ForeColor=White,Text="Передавать звук компьютера",Font=F(16),Checked=true};
         left.Controls.Add(audio);
         TextAt(left,"После старта виден весь выбранный монитор.",24,302,372,31,14,Muted);
@@ -179,8 +188,8 @@ internal class Desktop : Form {
         right.Controls.Add(cover);cover.BringToFront();
         TextAt(cover,"●   В эфире",10,124,344,60,30,Accent,true).TextAlign=ContentAlignment.MiddleCenter;
         TextAt(cover,"Код скрыт на время показа.\nОстанови трансляцию, чтобы\nсоздать новое подключение.",15,188,334,105,17,White).TextAlign=ContentAlignment.MiddleCenter;
-        status=TextAt(this,"",28,514,798,45,17,White,true);
-        help=TextAt(this,"Оба устройства должны быть в одной локальной сети.",28,559,798,36,15,Muted);
+        status=TextAt(this,"",28,514,798,45,16,White,true);
+        help=TextAt(this,"Оба устройства должны быть в одной локальной сети.",28,555,798,48,14,Muted);
         pair=new Pair();
         net.SelectedIndexChanged+=(o,e)=>ShowQR();
         Reload();
@@ -238,9 +247,10 @@ internal class Desktop : Form {
     void Start(){
         try{
             int n=mode.SelectedIndex;
+            var flow=n==0?StreamMode.Game:n==1?StreamMode.Lite:StreamMode.Classic;
             Host h=null;
             h=new Host(pair,ips[net.SelectedIndex],Port,screens[monitor.SelectedIndex].Bounds,
-                new[]{540,720,720,1080,1080}[n],new[]{24,30,60,30,60}[n],new[]{55,68,60,74,65}[n],
+                new[]{540,432,540,720,720,1080,1080}[n],new[]{60,60,24,30,60,30,60}[n],new[]{51,43,55,68,60,74,65}[n],
                 audio.Checked,(state,msg)=>{
                     if(closed)return;
                     try{ BeginInvoke(new Action(()=>{
@@ -249,9 +259,9 @@ internal class Desktop : Form {
                         cover.Visible=state=="live";
                         status.Text=msg;
                         tag.Text=cover.Visible?"●   Трансляция идёт":"Жду телефон";
-                        help.Text=cover.Visible?"Чтобы изменить настройки, останови трансляцию.":"Если включён VPN, выбери на ПК адрес своей домашней сети.";
+                        help.Text=cover.Visible?"«ПК» — обработка кадра. «Ответ» — от захвата до подтверждения телефоном, включая обработку ПК.":"Проверь, что выбран адрес домашней сети.";
                     })); }catch(InvalidOperationException){}
-                });
+                },mode:flow);
             host=h;
             net.Enabled=monitor.Enabled=mode.Enabled=audio.Enabled=false;
             tag.Text="Жду телефон";
