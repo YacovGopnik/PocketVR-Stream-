@@ -41,9 +41,17 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Build Windows desktop
         run: dotnet build pc/PocketVR.csproj -c Release -o out
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile Android transport for the integration test
+        run: |
+          New-Item -ItemType Directory -Path test-classes
+          javac -encoding UTF-8 -d test-classes app/src/main/java/com/pocketvr/stream/Link.java app/src/main/java/com/pocketvr/stream/Wire.java pc/PairTest.java
       - name: Test capture, QR and stream
         run: |
-          $p = Start-Process -FilePath "$pwd\out\PocketVR.exe" -ArgumentList '--selftest' -PassThru -Wait
+          $p = Start-Process -FilePath "$pwd\out\PocketVR.exe" -WorkingDirectory "$pwd" -ArgumentList '--selftest' -PassThru -Wait
           Get-Content out/selftest.txt
           if ($p.ExitCode -ne 0) { throw 'Windows self-test failed' }
           Get-FileHash out/PocketVR.exe

@@ -1,5 +1,25 @@
 plugins { id 'com.android.application' }
-android { namespace 'com.pocketvr.stream'; compileSdk 35
-defaultConfig { applicationId 'com.pocketvr.stream'; minSdk 23; targetSdk 32; versionCode 1; versionName '0.3' } }
-dependencies { implementation 'androidx.activity:activity:1.9.3'; implementation 'com.journeyapps:zxing-android-embedded:4.3.0' }
-dependencies { implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22') }
+
+android {
+    namespace 'com.pocketvr.stream'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.pocketvr.direct'
+        minSdk 23
+        targetSdk 35
+        versionCode 10
+        versionName '1.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+        coreLibraryDesugaringEnabled true
+    }
+}
+dependencies {
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
+    implementation 'androidx.activity:activity:1.9.3'
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
+    testImplementation 'junit:junit:4.13.2'
+}

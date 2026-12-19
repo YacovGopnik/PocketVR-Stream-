@@ -197,7 +197,7 @@ internal sealed class Host : IDisposable {
         bool active=false;
         string why="Телефон отключился. Жду повторного подключения.";
         try{
-            c.NoDelay=true;c.SendBufferSize=131072;c.ReceiveTimeout=6000;c.SendTimeout=3500;
+            c.NoDelay=true;c.SendBufferSize=131072;c.ReceiveTimeout=35000;c.SendTimeout=3500;
             using(var tls=new SslStream(c.GetStream(),false)){
                 tls.AuthenticateAsServer(pair.Cert,false,SslProtocols.Tls12,false);
                 if(Line(tls)!="PVR1 "+pair.Code) {

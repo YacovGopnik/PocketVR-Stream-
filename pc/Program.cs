@@ -24,10 +24,25 @@ internal static class Program {
         Application.SetCompatibleTextRenderingDefault(false);
         if(args.Contains("--selftest")){
             string log=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"selftest.txt");
-            try{Test(log);return 0;}catch(Exception e){File.AppendAllText(log,e.ToString());return 1;}
+            try{Test(log);if(Directory.Exists("test-classes"))TestJava(log);return 0;}catch(Exception e){File.AppendAllText(log,e.ToString());return 1;}
         }
         try{ Application.Run(new Desktop()); return 0; }
         catch(Exception e){MessageBox.Show(e.Message,"Pocket VR",MessageBoxButtons.OK,MessageBoxIcon.Error);return 1;}
+    }
+    static void TestJava(string log) {
+        var address=Dns.GetHostAddresses(Dns.GetHostName()).First(ip=>ip.AddressFamily==AddressFamily.InterNetwork &&
+            (ip.GetAddressBytes()[0]==10 || ip.GetAddressBytes()[0]==192 || ip.GetAddressBytes()[0]==172));
+        using(var pair=new Pair())
+        using(var host=new Host(pair,address,8765,new Rectangle(0,0,1280,720),540,30,70,false,(x,y)=>{},true)){
+            var start=new System.Diagnostics.ProcessStartInfo("java","-cp test-classes com.pocketvr.stream.PairTest "+pair.Link(address+":8765")){
+                UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true
+            };
+            using(var j=System.Diagnostics.Process.Start(start)){
+                if(!j.WaitForExit(30000)){j.Kill();throw new TimeoutException("Java integration");}
+                File.AppendAllText(log,j.StandardOutput.ReadToEnd()+j.StandardError.ReadToEnd());
+                Check(j.ExitCode==0,"Java integration");
+            }
+        }
     }
     static void Check(bool success,string error){if(!success)throw new Exception(error);}
     static void Test(string log){
