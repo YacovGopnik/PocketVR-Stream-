@@ -1,0 +1,104 @@
+name: Publish PocketVision 0.4.1
+on:
+  push:
+    branches: ['pocketvision-0.4.1']
+    paths: ['.github/workflows/publish-pocketvision-041.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'YacovGopnik/PocketVR-Stream-' && github.ref == 'refs/heads/pocketvision-0.4.1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Fetch and verify the two public model files
+        run: |
+          set -euo pipefail
+          curl --retry 4 --retry-all-errors --max-time 300 --proto '=https' --proto-redir '=https' -fsSL 'https://huggingface.co/Mungert/SmolVLM-500M-Instruct-GGUF/resolve/main/SmolVLM-500M-Instruct-q4_k_m.gguf' -o vlm-q4.gguf
+          curl --retry 4 --retry-all-errors --max-time 300 --proto '=https' --proto-redir '=https' -fsSL 'https://huggingface.co/ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/main/mmproj-SmolVLM-500M-Instruct-Q8_0.gguf' -o proj.gguf
+          echo '2f4cb6aed9539c3e5ea438e0c0e40f5e51861e4cc0208c4c3c7df6351ce395d8  vlm-q4.gguf' | sha256sum -c
+          echo 'd1eb8b6b23979205fdf63703ed10f788131a3f812c7b1f72e0119d5d81295150  proj.gguf' | sha256sum -c
+      - name: Restore signed packages from temporary Git blobs and check each file
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          from pathlib import Path
+          import base64, hashlib, subprocess, shutil, os
+          def read_blob(oid):
+              data=subprocess.check_output(['gh','api','repos/YacovGopnik/PocketVR-Stream-/git/blobs/'+oid,
+                  '-H','Accept: application/vnd.github.raw+json'])
+              if hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()!=oid:
+                  raise ValueError('Transfer failed')
+              return data
+          pieces="""8303bef608302053ef1ccb4adbef93c4df74f1e4
+          c820d827e2999acbb93b7eb51aaa35d53f7f7d4d
+          11dab7444a087834a6afa907d2bd315096c4bf67
+          7698de8687df124d8608577d6cdbfbb4e4cf1184
+          30b5c839d4a1426a5932a9bebb1b988f51db8c41
+          528c52590a0a49bf3880c1b4da6c73703c9f09ae
+          02487604fe0ddcbc84cc18e5bc2dc28d7404cdee
+          d6e940761efed9cc10da1ef8abfd773ebab0f0c7
+          4f7f3b0201e4b5a1b3e79cccbd31c569a60c5439
+          5322b77ddf165bcd8459051229efea2240300c94
+          fa0085601cb1fc58ffbc5c68684e5a19c77f243d
+          065ae62886c007f88739504187c198764a91a746
+          f466d49385a482585f3c981f54fd209fdf6b4835
+          e3adc5f9db00c9ba4c303995fce119b57ce79534
+          708e92faba03e63d908b0a1ab79bae202186bcbf
+          d497d1018d7e87b0bb222174bd19fca917471636
+          adb0780bae0407748678525a3460da6b142da565""".split()
+          lite=Path('PocketVision-0.4.1-Lite.apk')
+          with lite.open('xb') as f:
+              for sha in pieces:f.write(read_blob(sha))
+          with lite.open('rb') as f:
+              if hashlib.file_digest(f,'sha256').hexdigest()!='a37a24a837c9da75b8046d6159d6bc09e15e25aba7a611a1689379cdb39f1fb2':
+                  raise ValueError('Lite checksum')
+          tail=read_blob('b67983bb195f4dc0e6679ab0bebb7c979db2a963')
+          with Path('PocketVision-0.4.1-Full.apk').open('xb') as out, lite.open('rb') as source:
+              out.write(source.read(70903445))
+              out.write(base64.b64decode('UEsDBBQAAAAAAFJdIV5Bxw9SoEIyEaBCMhEZAAgAYXNzZXRzL21vZGVscy92bG0tcTQuZ2d1ZjXZBAAEAAAA'))
+              with open('vlm-q4.gguf','rb') as data:shutil.copyfileobj(data,out)
+              out.write(base64.b64decode('UEsDBBQAAAAAAEtdIV78gt+aAOd7BgDnewYXAAcAYXNzZXRzL21vZGVscy9wcm9qLmdndWY12QMABAAA'))
+              with open('proj.gguf','rb') as data:shutil.copyfileobj(data,out)
+              out.write(tail)
+          from pathlib import Path
+          import os,zipfile,hashlib,shutil
+          full=Path('PocketVision-0.4.1-Full.apk')
+          lite=Path('PocketVision-0.4.1-Lite.apk')
+          target=Path('PocketVision-0.4.1-Full-Lite.zip')
+          checks={full:'628f4b4f811b98f4a9ca8bb7730f76950703ff05c5d3fd919395c45272b00192',lite:'a37a24a837c9da75b8046d6159d6bc09e15e25aba7a611a1689379cdb39f1fb2'}
+          with zipfile.ZipFile(target,'x',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
+              for apk,dt in [(full,(2027,1,1,11,47,28)),(lite,(2027,1,1,11,46,46))]:
+                  with apk.open('rb') as f:
+                      if hashlib.file_digest(f,'sha256').hexdigest()!=checks[apk]:raise ValueError(apk)
+                  info=zipfile.ZipInfo(apk.name,dt)
+                  info.external_attr=0o100644<<16
+                  info.compress_type=zipfile.ZIP_DEFLATED
+                  info.file_size=apk.stat().st_size
+                  with apk.open('rb') as src, z.open(info,'w') as dst:shutil.copyfileobj(src,dst,1024*1024)
+          with zipfile.ZipFile(target) as z:
+              assert z.namelist()==[full.name,lite.name]
+              for apk,sha in checks.items():
+                  with z.open(apk.name) as src:
+                      if hashlib.file_digest(src,'sha256').hexdigest()!=sha:raise ValueError(apk)
+          with target.open('rb') as f:checks[target]=hashlib.file_digest(f,'sha256').hexdigest()
+          for p,sha in checks.items():print(sha,p,p.stat().st_size)
+      - name: Publish only the verified original files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo '91f734c4bf70db86f10dc1cc7329366ff9ad0f77c88d8b692645bff1dbed652c  PocketVision-0.4.1-Full-Lite.zip' | sha256sum -c
+          echo '628f4b4f811b98f4a9ca8bb7730f76950703ff05c5d3fd919395c45272b00192  PocketVision-0.4.1-Full.apk' | sha256sum -c
+          echo 'a37a24a837c9da75b8046d6159d6bc09e15e25aba7a611a1689379cdb39f1fb2  PocketVision-0.4.1-Lite.apk' | sha256sum -c
+          cat > notes.md <<'END'
+          Тестовая сборка для Android 8+ (ARM64). Для установки выбери один APK.
+
+          - **Full** содержит все пять локальных моделей.
+          - **Lite** содержит четыре модели. SmolVLM можно загрузить в приложении.
+          - **Full-Lite.zip** содержит оба APK.
+
+          Используй файлы с именем PocketVision. Автоматические архивы Source code относятся к репозиторию PocketVR Stream.
+          END
+          gh release create 'pocketvision-v0.4.1' --repo 'YacovGopnik/PocketVR-Stream-' --target "$GITHUB_SHA" --prerelease --latest=false --title 'PocketVision AI 0.4.1 · Android' --notes-file notes.md PocketVision-0.4.1-Full-Lite.zip PocketVision-0.4.1-Full.apk PocketVision-0.4.1-Lite.apk
